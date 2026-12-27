@@ -22,6 +22,7 @@ _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 analyze_dependencies = _MOD.analyze_dependencies
 generate_dot = _MOD.generate_dot
+load_depcruise_json = _MOD.load_depcruise_json
 
 
 class TestWalkDependencies(unittest.TestCase):
@@ -68,6 +69,42 @@ class TestWalkDependencies(unittest.TestCase):
         dot = generate_dot(analysis)
         self.assertIn('style="dashed"', dot)
         self.assertIn("#DC2626", dot)
+
+    def test_code_sharing_layers_and_imported_lines(self) -> None:
+        tools_root = self.test_dir / "Tools"
+        self._write("Tools/common/shared/http/res.js", "line1\nline2\nline3\nline4\n")
+        self._write("Tools/common/vault.js", "const r = require('./shared/http/res');\nline2\n")
+        self._write("Tools/my-tool/app.js", "const v = require('../common/vault');\nconst r = require('../common/shared/http/res');\n")
+
+        analysis = analyze_dependencies(tools_root)
+        by_id = {n["id"]: n for n in analysis["nodes"]}
+        self.assertEqual(by_id["common/shared/http/res.js"]["layer"], "repo-common")
+        self.assertEqual(by_id["common/vault.js"]["layer"], "tool-common")
+        self.assertEqual(by_id["my-tool/app.js"]["layer"], "tool")
+        self.assertEqual(by_id["my-tool/app.js"]["lines"], 2)
+        self.assertEqual(by_id["my-tool/app.js"]["importedLines"], 6)
+
+        sharing_nodes = {n["id"]: n for n in analysis["sharing"]["nodes"]}
+        self.assertIn("my-tool", sharing_nodes)
+        self.assertIn("tool-common", sharing_nodes)
+        self.assertIn("repo-common/http", sharing_nodes)
+        self.assertGreater(analysis["sharing"]["summary"]["sharedCommonLines"], 0)
+
+    def test_load_depcruise_json_normalizes_graph(self) -> None:
+        self._write("src/a.js", "import './b';\nline2\n")
+        self._write("src/b.js", "export const b = 1;\nline2\nline3\n")
+        depcruise_path = self.test_dir / "depcruise.json"
+        depcruise_path.write_text(
+            '{"modules":[{"source":"src/a.js","dependencies":[{"resolved":"src/b.js"}]},{"source":"src/b.js","dependencies":[]}],"summary":{"violations":[]}}',
+            encoding="utf-8",
+        )
+        analysis = load_depcruise_json(depcruise_path, self.test_dir)
+        self.assertIsNotNone(analysis)
+        assert analysis is not None
+        self.assertEqual(analysis["engine"], "depcruise")
+        by_id = {n["id"]: n for n in analysis["nodes"]}
+        self.assertEqual(by_id["src/a.js"]["lines"], 2)
+        self.assertEqual(by_id["src/a.js"]["importedLines"], 3)
 
 
 if __name__ == "__main__":

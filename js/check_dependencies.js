@@ -22,6 +22,7 @@ function getArgValue(flag, defaultValue) {
 const TARGET_ROOT = resolve(getArgValue('--root', process.cwd()));
 const OUTPUT_DIR = resolve(TARGET_ROOT, getArgValue('--out', 'dependency-analysis'));
 const CONFIG_FILE = resolve(TARGET_ROOT, getArgValue('--config', '.dependency-cruiser.cjs'));
+const EMIT_JSON = process.argv.includes('--json');
 
 if (!existsSync(OUTPUT_DIR)) {
     mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -85,12 +86,44 @@ console.log('\nDependency analysis complete.');
 
 // Exit with error if the main project has actual errors (not just warnings)
 const mainViolationsPath = join(OUTPUT_DIR, 'violations.txt');
-if (existsSync(mainViolationsPath)) {
+const mainDepcruisePath = join(OUTPUT_DIR, 'depcruise.json');
+let errorCount = 0;
+let warningCount = 0;
+let moduleCount = 0;
+
+if (existsSync(mainDepcruisePath)) {
+    try {
+        const parsed = JSON.parse(readFileSync(mainDepcruisePath, 'utf8'));
+        moduleCount = Array.isArray(parsed.modules) ? parsed.modules.length : 0;
+        const summary = parsed.summary || {};
+        errorCount = summary.error || 0;
+        warningCount = summary.warn || 0;
+    } catch (_) {
+        // Fallback to violations.txt regex below
+    }
+}
+
+if (errorCount === 0 && existsSync(mainViolationsPath)) {
     const content = readFileSync(mainViolationsPath, 'utf8');
     // Check for the summary line like "(N errors," where N > 0
     const errorMatch = content.match(/\((\d+) errors/);
-    if (errorMatch && parseInt(errorMatch[1], 10) > 0) {
-        console.error(`Critical dependency errors found: ${errorMatch[1]} errors reported.`);
-        process.exit(1);
+    if (errorMatch) {
+        errorCount = parseInt(errorMatch[1], 10);
     }
+}
+
+if (EMIT_JSON) {
+    console.log(JSON.stringify({
+        root: TARGET_ROOT,
+        outputDir: OUTPUT_DIR,
+        modules: moduleCount,
+        errors: errorCount,
+        warnings: warningCount,
+        ok: errorCount === 0
+    }, null, 2));
+}
+
+if (errorCount > 0) {
+    console.error(`Critical dependency errors found: ${errorCount} errors reported.`);
+    process.exit(1);
 }
