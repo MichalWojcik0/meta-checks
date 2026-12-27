@@ -1,11 +1,11 @@
 """
-src/meta_checks/generic/__init__.py
+meta_checks.generic
 
-Language-agnostic repository quality checks (emoji ban, file length, inline assets).
+Language-agnostic repository quality checks (emoji ban, file length, inline assets, dependency walker).
 """
 
-from src.meta_checks.generic.check_emojis import check_files as check_emojis
-from src.meta_checks.generic.file_hygiene import (
+from .check_emojis import check_files as check_emojis
+from .file_hygiene import (
     DEFAULT_MAX_LINES,
     DEFAULT_MUTED_CASES,
     DEFAULT_WARN_LINES,
@@ -23,6 +23,7 @@ from src.meta_checks.generic.file_hygiene import (
     scan_inline_css_and_js,
     surface_longest_files,
 )
+from .walk_dependencies import analyze_dependencies, generate_dot, render_svg_from_dot
 
 __all__ = [
     "check_emojis",

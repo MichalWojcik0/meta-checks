@@ -101,58 +101,7 @@ class MutedCase:
         return True
 
 
-DEFAULT_MUTED_CASES: List[MutedCase] = [
-    MutedCase(
-        file_pattern="src/visualization/viewer/template.html",
-        violation_type="inline_style_tag",
-        justification="Standalone offline HTML export requires inlining CSS bundle so the artifact works without external assets.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/viewer/template.html",
-        violation_type="inline_script_tag",
-        justification="Standalone offline HTML export requires inlining JavaScript runtime and payload for zero-dependency usage.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/viewer/html/canvas.html",
-        violation_type="inline_style_attribute",
-        justification="Dynamic server-side template color placeholder injection in canvas overlay component.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/viewer/viewer.css",
-        violation_type="file_length",
-        justification="Monolithic visual flow viewer stylesheet pending modular component breakdown.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/landing.html",
-        violation_type="file_length",
-        justification="Main pipeline landing dashboard template with integrated complex planner wizard component.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/landing.css",
-        violation_type="file_length",
-        justification="Monolithic pipeline landing dashboard stylesheet pending modular component breakdown.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/data_shape_config.css",
-        violation_type="file_length",
-        justification="Monolithic planner wizard stylesheet pending modular component breakdown.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/viewer/js/state.js",
-        violation_type="file_length",
-        justification="Central viewer state container with DOM diffing, dynamic score recalculation, and hydration routines.",
-    ),
-    MutedCase(
-        file_pattern="src/visualization/viewer/js/decollide.js",
-        violation_type="file_length",
-        justification="Pairwise bounding box decollision, multi-node overlap inspection, and element merge editor.",
-    ),
-    MutedCase(
-        file_pattern="src/parsers/section_ocr.py",
-        violation_type="file_length",
-        justification="Multi-engine section OCR parser supporting RapidOCR, Tesseract, and EasyOCR adapters.",
-    ),
-]
+DEFAULT_MUTED_CASES: List[MutedCase] = []
 
 
 def scan_file_lengths(

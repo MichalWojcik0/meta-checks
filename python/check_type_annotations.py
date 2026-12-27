@@ -1,5 +1,5 @@
 """
-src/meta_checks/python/check_type_annotations.py
+meta_checks.python.check_type_annotations
 
 AST-based check verifying that all functions and methods in non-test Python
 files have complete parameter and return type annotations.
@@ -51,10 +51,11 @@ class TypeInspector(ast.NodeVisitor):
 def check_type_annotations(root_dir: Path) -> int:
     """Verifies that all functions and methods in non-test Python files have complete type annotations."""
     missing: list[tuple[str, int, str]] = []
+    ignored_parts = {".git", "__pycache__", ".venv", "venv", "tests", "node_modules"}
 
-    src_dir = root_dir / "src"
-    for py_file in src_dir.rglob("*.py"):
-        if "tests" in py_file.parts:
+    scan_root = root_dir / "src" if (root_dir / "src").is_dir() else root_dir
+    for py_file in scan_root.rglob("*.py"):
+        if any(part in ignored_parts for part in py_file.parts):
             continue
         try:
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -73,5 +74,5 @@ def check_type_annotations(root_dir: Path) -> int:
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[3]
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
     sys.exit(check_type_annotations(target))

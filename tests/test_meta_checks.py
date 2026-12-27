@@ -11,10 +11,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 
-from src.meta_checks import (
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from generic.file_hygiene import (
     DEFAULT_MAX_LINES,
     DEFAULT_MUTED_CASES,
     DEFAULT_WARN_LINES,
@@ -297,11 +303,8 @@ class TestMetaChecks(unittest.TestCase):
     # =========================================================================
 
     def test_repository_meta_checks(self) -> None:
-        repo_root = os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        )
         results = run_meta_checks(
-            target_dir=repo_root,
+            target_dir=str(REPO_ROOT),
             max_lines=DEFAULT_MAX_LINES,
             muted_cases=DEFAULT_MUTED_CASES,
         )
@@ -328,30 +331,37 @@ class TestMetaChecks(unittest.TestCase):
         self.assertIsInstance(results["yellow_flags"], list)
         self.assertTrue(results["is_passed"])
 
-    def test_planner_silo_and_dependency_graph(self) -> None:
-        """Verifies that dependency graph builder generates valid DOT and confirms planner silo."""
-        from pathlib import Path
-        from src.dependency_graph import (
+    def test_silo_rules_and_dependency_graph(self) -> None:
+        """Verifies that dependency graph builder generates valid DOT and enforces configurable silo rules."""
+        from python.visualize_dependencies import (
             build_dependency_graph,
             generate_dot_graph,
-            verify_planner_silo,
+            verify_silo_rules,
         )
 
-        repo_root = Path(__file__).resolve().parents[3]
-        graph = build_dependency_graph(repo_root)
-        self.assertIn("src.pipeline.planner", graph)
+        self._create_file("core/__init__.py", "")
+        self._create_file("core/model.py", "VALUE = 1\n")
+        self._create_file("ui/__init__.py", "")
+        self._create_file("ui/view.py", "from core.model import VALUE\n")
 
-        violations = verify_planner_silo(graph)
-        self.assertEqual(violations, [], f"Planner silo violations detected: {violations}")
+        graph = build_dependency_graph(Path(self.test_dir))
+        self.assertIn("ui.view", graph)
+        self.assertIn("core.model", graph["ui.view"])
 
-        dot_output = generate_dot_graph(graph)
+        clean_violations = verify_silo_rules(graph, {"core": ["ui"]})
+        self.assertEqual(clean_violations, [])
+
+        bad_violations = verify_silo_rules(graph, {"ui": ["core"]})
+        self.assertEqual(len(bad_violations), 1)
+        self.assertIn("Silo Violation", bad_violations[0])
+
+        dot_output = generate_dot_graph(graph, silo_rules={"ui": ["core"]})
         self.assertIn("digraph", dot_output)
-        self.assertIn("cluster_planner", dot_output)
+        self.assertIn("VIOLATION", dot_output)
 
     def test_check_ast_flags_silent_exception_swallowing(self) -> None:
         """Verifies AST checker flags 'except Exception: pass' as silent exception swallowing."""
-        from pathlib import Path
-        from src.meta_checks.python.check_ast import inspect_file
+        from python.check_ast import inspect_file
 
         bad_py = self._create_file(
             "bad_except.py",
@@ -370,8 +380,7 @@ class TestMetaChecks(unittest.TestCase):
 
     def test_check_ast_flags_broad_handler_without_logging(self) -> None:
         """Broad handlers must log or re-raise; narrow pass-only handlers are flagged too."""
-        from pathlib import Path
-        from src.meta_checks.python.check_ast import inspect_file
+        from python.check_ast import inspect_file
 
         silent_return = self._create_file(
             "silent_return.py",
@@ -403,8 +412,7 @@ class TestMetaChecks(unittest.TestCase):
 
     def test_check_ast_flags_print_calls(self) -> None:
         """print() is flagged unless the line carries an allow-print marker."""
-        from pathlib import Path
-        from src.meta_checks.python.check_ast import inspect_prints
+        from python.check_ast import inspect_prints
 
         bad = self._create_file("bad_print.py", "print('hello')\n")
         self.assertEqual(len(inspect_prints(Path(bad))), 1)

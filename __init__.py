@@ -1,11 +1,11 @@
 """
-src/meta_checks package.
+meta_checks package.
 
 Consolidated repository quality enforcement, hygiene verification,
 emoji compliance, dependency analysis, and gate runner suite.
 """
 
-from src.meta_checks.generic.file_hygiene import (
+from .generic.file_hygiene import (
     DEFAULT_MAX_LINES,
     DEFAULT_MUTED_CASES,
     DEFAULT_WARN_LINES,
@@ -23,7 +23,7 @@ from src.meta_checks.generic.file_hygiene import (
     scan_inline_css_and_js,
     surface_longest_files,
 )
-from src.meta_checks.python.check_function_parameters import (
+from .python.check_function_parameters import (
     DEFAULT_MAX_LINE_LENGTH,
     check_files as check_function_parameters,
     inspect_file as inspect_parameter_lines,

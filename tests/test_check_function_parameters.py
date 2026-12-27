@@ -8,10 +8,15 @@ Unit tests for function parameter layout enforcement:
 
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
 
-from src.meta_checks.python.check_function_parameters import (
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from python.check_function_parameters import (
     check_files,
     inspect_file,
     inspect_source,
@@ -142,9 +147,8 @@ class TestFunctionParameterLayout(unittest.TestCase):
         self.assertEqual(inspect_source(good_src, filename="variadic.py"), [])
 
     def test_repository_files_compliant(self) -> None:
-        """Verifies that all Python files in src/ comply with parameter layout."""
-        repo_root = Path(__file__).resolve().parents[3]
-        res = check_files(repo_root / "src")
+        """Verifies that all Python files in meta-checks comply with parameter layout."""
+        res = check_files(REPO_ROOT)
         self.assertEqual(res, 0)
 
     def test_inspect_file_on_disk(self) -> None:

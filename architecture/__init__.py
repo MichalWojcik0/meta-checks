@@ -1,23 +1,19 @@
 """
-src/meta_checks/architecture/__init__.py
+meta_checks.architecture
 
-Repository-specific architectural dependency graph and subsystem silo checks.
+Generic architectural dependency graph and subsystem silo checks.
 """
 
-from src.meta_checks.architecture.visualize_dependencies import (
-    PLANNER_FORBIDDEN_PREFIXES,
+from ..python.visualize_dependencies import (
     build_dependency_graph,
     extract_internal_imports,
-    forbidden_planner_dependency,
     generate_dot_graph,
-    verify_planner_silo,
+    verify_silo_rules,
 )
 
 __all__ = [
-    "PLANNER_FORBIDDEN_PREFIXES",
     "build_dependency_graph",
     "extract_internal_imports",
-    "forbidden_planner_dependency",
     "generate_dot_graph",
-    "verify_planner_silo",
+    "verify_silo_rules",
 ]

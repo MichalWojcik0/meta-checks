@@ -1,9 +1,9 @@
 """
-src/meta_checks/python/visualize_dependencies.py
+meta_checks.python.visualize_dependencies
 
-Graphviz DOT dependency visualizer and architectural silo invariant validator.
-Extracts AST-level internal dependencies across the codebase, verifies that
-planner is strictly siloed from orchestrator and viewer, and exports Graphviz DOT graphs.
+Generic Graphviz DOT dependency visualizer and configurable architectural silo validator.
+Extracts AST-level internal Python dependencies across a repository, optionally validates
+forbidden cross-module silo rules, and exports Graphviz DOT graphs.
 """
 
 from __future__ import annotations
@@ -12,94 +12,135 @@ import argparse
 import ast
 import os
 import sys
+from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set
+
+IGNORED_DIRS: Set[str] = {
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "tests",
+    "node_modules",
+    "dist",
+    "build",
+}
 
 
-def extract_internal_imports(file_path: Path, repo_root: Path) -> Set[str]:
-    """Parses a Python file and returns a set of imported internal module paths.
-
-    Raises OSError, UnicodeDecodeError or SyntaxError if the file cannot be read or parsed,
-    so that a broken file is never mistaken for a file with no imports.
-    """
-    with open(file_path, "r", encoding="utf-8") as f:
-        tree = ast.parse(f.read(), filename=str(file_path))
-
-    imported: Set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith("src.") or alias.name == "src":
-                    imported.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module
-            if mod and (mod.startswith("src.") or mod == "src"):
-                imported.add(mod)
-            elif node.level and node.level > 0:
-                pkg_parts = list(file_path.relative_to(repo_root).parts)[:-1]
-                steps = node.level - 1
-                if steps <= len(pkg_parts):
-                    base = ".".join(pkg_parts[: len(pkg_parts) - steps])
-                    resolved = f"{base}.{mod}" if mod else base
-                    if resolved.startswith("src"):
-                        imported.add(resolved)
-    return imported
-
-
-def build_dependency_graph(repo_root: Path) -> Dict[str, Set[str]]:
-    """Constructs a directed module dependency mapping for all source files in src/."""
-    graph: Dict[str, Set[str]] = {}
-    for py_file in (repo_root / "src").rglob("*.py"):
-        if "tests" in py_file.parts or "__pycache__" in py_file.parts:
+def _collect_python_modules(repo_root: Path) -> Dict[str, Path]:
+    """Maps dotted module IDs to Python file paths under repo_root."""
+    modules: Dict[str, Path] = {}
+    for py_file in repo_root.rglob("*.py"):
+        if any(part in IGNORED_DIRS for part in py_file.parts):
             continue
         parts = list(py_file.relative_to(repo_root).parts)
         if parts[-1].endswith(".py"):
             parts[-1] = parts[-1][:-3]
         if parts[-1] == "__init__":
             parts = parts[:-1]
-        mod_id = ".".join(parts)
-        graph[mod_id] = extract_internal_imports(py_file, repo_root)
+        if parts:
+            modules[".".join(parts)] = py_file
+    return modules
+
+
+def extract_internal_imports(
+    file_path: Path,
+    repo_root: Path,
+    known_modules: Optional[Set[str]] = None,
+) -> Set[str]:
+    """Parses a Python file and returns imported internal module paths."""
+    with open(file_path, "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=str(file_path))
+
+    imported: Set[str] = set()
+    pkg_parts = list(file_path.relative_to(repo_root).parts)[:-1]
+
+    def _add_if_known(candidate: str) -> None:
+        if known_modules is None:
+            imported.add(candidate)
+            return
+        if candidate in known_modules:
+            imported.add(candidate)
+            return
+        parts = candidate.split(".")
+        while len(parts) > 1:
+            parts.pop()
+            prefix = ".".join(parts)
+            if prefix in known_modules:
+                imported.add(prefix)
+                return
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                _add_if_known(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            base_mod: Optional[str] = None
+            if node.level and node.level > 0:
+                steps = node.level - 1
+                if steps <= len(pkg_parts):
+                    base_parts = pkg_parts[: len(pkg_parts) - steps]
+                    base_mod = ".".join(base_parts + ([mod] if mod else []))
+            elif mod:
+                base_mod = mod
+
+            if base_mod:
+                matched = False
+                for alias in node.names:
+                    if alias.name != "*":
+                        candidate = f"{base_mod}.{alias.name}"
+                        if known_modules is None or candidate in known_modules:
+                            _add_if_known(candidate)
+                            matched = True
+                if not matched:
+                    _add_if_known(base_mod)
+    return imported
+
+
+def build_dependency_graph(repo_root: Path) -> Dict[str, Set[str]]:
+    """Constructs a directed module dependency mapping for all Python files in repo_root."""
+    resolved_root = repo_root.resolve()
+    modules = _collect_python_modules(resolved_root)
+    known = set(modules.keys())
+    graph: Dict[str, Set[str]] = {}
+    for mod_id, py_file in sorted(modules.items()):
+        deps = extract_internal_imports(py_file, resolved_root, known_modules=known)
+        deps.discard(mod_id)
+        graph[mod_id] = deps
     return graph
 
 
-PLANNER_FORBIDDEN_PREFIXES: Dict[str, str] = {
-    "src.pipeline.orchestrator": "orchestrator",
-    "src.visualization": "visualization",
-    "src.pipeline.server": "server/viewer",
-}
-
-
-def _is_planner_module(mod_id: str) -> bool:
-    """Returns True if the module belongs to the siloed planner subsystem."""
-    planner_shims = {"src.pipeline.planner_models", "src.pipeline.planner_options", "src.pipeline.planner_wizard"}
-    return mod_id == "src.pipeline.planner" or mod_id.startswith("src.pipeline.planner.") or mod_id in planner_shims
-
-
-def forbidden_planner_dependency(dep: str) -> Optional[str]:
-    """Returns the forbidden subsystem label if the module path falls under a forbidden prefix, else None."""
-    for prefix, label in PLANNER_FORBIDDEN_PREFIXES.items():
-        if dep == prefix or dep.startswith(prefix + ".") or dep.startswith(prefix + "_"):
-            return label
-    return None
-
-
-def verify_planner_silo(graph: Dict[str, Set[str]]) -> List[str]:
-    """Verifies that planner modules are strictly siloed from orchestrator and viewer."""
+def verify_silo_rules(
+    graph: Dict[str, Set[str]],
+    silo_rules: Optional[Dict[str, Iterable[str]]] = None,
+) -> List[str]:
+    """Verifies configurable architectural silo rules: {source_prefix: [forbidden_prefixes]}."""
+    if not silo_rules:
+        return []
     violations: List[str] = []
-    for mod_id, dependencies in graph.items():
-        if not _is_planner_module(mod_id):
-            continue
-        for dep in sorted(dependencies):
-            label = forbidden_planner_dependency(dep)
-            if label is not None:
-                violations.append(f"Silo Violation: '{mod_id}' imports {label} module '{dep}'")
+    for mod_id, dependencies in sorted(graph.items()):
+        for source_prefix, forbidden_prefixes in silo_rules.items():
+            if mod_id != source_prefix and not mod_id.startswith(source_prefix + "."):
+                continue
+            for dep in sorted(dependencies):
+                for forbidden in forbidden_prefixes:
+                    if dep == forbidden or dep.startswith(forbidden + "."):
+                        violations.append(
+                            f"Silo Violation: '{mod_id}' imports forbidden module '{dep}' (rule: {source_prefix} !-> {forbidden})"
+                        )
     return violations
 
 
-def generate_dot_graph(graph: Dict[str, Set[str]], title: str = "cernodata Dependency Graph") -> str:
-    """Generates a Graphviz DOT representation of the dependency graph with subsystem clusters."""
+def generate_dot_graph(
+    graph: Dict[str, Set[str]],
+    title: str = "Python Module Dependency Graph",
+    silo_rules: Optional[Dict[str, Iterable[str]]] = None,
+) -> str:
+    """Generates a Graphviz DOT representation of the dependency graph grouped by top-level package."""
     lines: List[str] = [
-        'digraph "cernodata_dependencies" {',
+        'digraph "module_dependencies" {',
         '    rankdir="TB";',
         '    splines=ortho;',
         '    node [shape=box, style="rounded,filled", fontname="Segoe UI, Helvetica, Arial", fontsize=10];',
@@ -109,50 +150,42 @@ def generate_dot_graph(graph: Dict[str, Set[str]], title: str = "cernodata Depen
         '    fontsize=14;\n',
     ]
 
-    clusters: Dict[str, List[str]] = {k: [] for k in ["planner", "parsers", "orchestrator", "server", "visualization", "core_dom", "other"]}
+    clusters: Dict[str, List[str]] = defaultdict(list)
     for mod in sorted(graph.keys()):
-        if mod.startswith("src.pipeline.planner"):
-            clusters["planner"].append(mod)
-        elif mod.startswith("src.pipeline.parsers") or mod.startswith("src.parsers"):
-            clusters["parsers"].append(mod)
-        elif mod.startswith("src.pipeline.server") or mod.startswith("src.pipeline.routes") or mod.startswith("src.pipeline.session"):
-            clusters["server"].append(mod)
-        elif mod.startswith("src.visualization"):
-            clusters["visualization"].append(mod)
-        elif any(k in mod for k in ("orchestrator", "fallback", "attempt", "artifact", "config_resolver")):
-            clusters["orchestrator"].append(mod)
-        elif any(mod.startswith(k) for k in ("src.dom", "src.decision_tree", "src.heuristics", "src.quality")):
-            clusters["core_dom"].append(mod)
-        else:
-            clusters["other"].append(mod)
+        top = mod.split(".")[0] if "." in mod else "(root)"
+        clusters[top].append(mod)
 
-    cluster_meta: Dict[str, Tuple[str, str, str]] = {
-        "planner": ("cluster_planner", "Preset Planner (Siloed Subsystem)", "#E0F2FE"),
-        "parsers": ("cluster_parsers", "Parser Dispatch & Presets", "#FEF3C7"),
-        "orchestrator": ("cluster_orchestrator", "Pipeline Orchestration", "#F1F5F9"),
-        "server": ("cluster_server", "Interactive Server & REST Routes", "#DCFCE7"),
-        "visualization": ("cluster_visualization", "Visual Viewer & Bundler", "#F3E8FF"),
-        "core_dom": ("cluster_core_dom", "Core DOM & Quality Evaluation", "#FFE4E6"),
-        "other": ("cluster_other", "Utilities & Entrypoints", "#F8FAFC"),
-    }
-
-    for key, (cluster_id, label, fill_color) in cluster_meta.items():
-        mods = clusters.get(key, [])
-        if not mods:
-            continue
-        lines.append(f'    subgraph "{cluster_id}" {{\n        label="{label}";\n        style="filled,rounded";\n        fillcolor="{fill_color}";\n        color="#94A3B8";\n')
+    palette = ["#E0F2FE", "#FEF3C7", "#DCFCE7", "#F3E8FF", "#FFE4E6", "#F1F5F9"]
+    for idx, (cluster_name, mods) in enumerate(sorted(clusters.items())):
+        fill_color = palette[idx % len(palette)]
+        cluster_id = cluster_name.replace("-", "_").replace("(", "").replace(")", "")
+        lines.append(
+            f'    subgraph "cluster_{cluster_id}" {{\n'
+            f'        label="{cluster_name}";\n'
+            f'        style="filled,rounded";\n'
+            f'        fillcolor="{fill_color}";\n'
+            f'        color="#94A3B8";\n'
+        )
         for m in mods:
-            lines.append(f'        "{m}" [label="{m.replace("src.", "")}", fillcolor="#FFFFFF", color="#CBD5E1"];')
+            lines.append(f'        "{m}" [label="{m}", fillcolor="#FFFFFF", color="#CBD5E1"];')
         lines.append("    }\n")
+
+    violation_edges: Set[tuple[str, str]] = set()
+    if silo_rules:
+        for mod_id, deps in graph.items():
+            for source_prefix, forbidden_prefixes in silo_rules.items():
+                if mod_id != source_prefix and not mod_id.startswith(source_prefix + "."):
+                    continue
+                for dep in deps:
+                    if any(dep == f or dep.startswith(f + ".") for f in forbidden_prefixes):
+                        violation_edges.add((mod_id, dep))
 
     lines.append("    # Dependency Edges")
     for src_mod, deps in sorted(graph.items()):
         for dep in sorted(deps):
             target = dep if dep in graph else next((c for c in graph if dep.startswith(c)), None)
             if target and target != src_mod:
-                is_planner = _is_planner_module(src_mod)
-                is_illegal = forbidden_planner_dependency(target) is not None
-                if is_planner and is_illegal:
+                if (src_mod, target) in violation_edges:
                     lines.append(f'    "{src_mod}" -> "{target}" [color="#DC2626", penwidth=2.5, style="dashed", label="VIOLATION"];')
                 else:
                     lines.append(f'    "{src_mod}" -> "{target}";')
@@ -161,16 +194,14 @@ def generate_dot_graph(graph: Dict[str, Set[str]], title: str = "cernodata Depen
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate dependency graph and verify subsystem silos.")
-    parser.add_argument("--repo-root", default=None, help="Path to repository root")
+    parser = argparse.ArgumentParser(description="Generate Python module dependency graph.")
+    parser.add_argument("--repo-root", default=".", help="Path to repository root")
     parser.add_argument("--dot-out", default=None, help="Target path to write .dot output file")
-    parser.add_argument("--check-silos", action="store_true", help="Exit with non-zero if silo invariants are violated")
     args = parser.parse_args()
 
-    repo_root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parents[3]
+    repo_root = Path(args.repo_root).resolve()
     graph = build_dependency_graph(repo_root)
-    violations = verify_planner_silo(graph)
-    dot_content = generate_dot_graph(graph)
+    dot_content = generate_dot_graph(graph, title=f"{repo_root.name} Dependencies")
 
     output_path = args.dot_out or str(repo_root / "test_output" / "dependency_graph.dot")
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -178,14 +209,6 @@ def main() -> int:
         f.write(dot_content)
 
     print(f"Generated dependency DOT graph at: {output_path} ({len(graph)} modules)")
-    if violations:
-        print(f"\n[FAIL] Found {len(violations)} Silo Violations:")
-        for v in violations:
-            print(f"  - {v}")
-        if args.check_silos:
-            return 1
-    else:
-        print("\n[PASS] Planner Silo Invariant Verified: Zero illegal dependencies to orchestrator or viewer.")
     return 0
 
 

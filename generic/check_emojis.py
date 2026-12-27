@@ -1,5 +1,5 @@
 """
-src/meta_checks/generic/check_emojis.py
+meta_checks.generic.check_emojis
 
 Verifies compliance with repository-wide Strict Emoji Ban across Python,
 Markdown, and HTML files.
@@ -14,21 +14,26 @@ from pathlib import Path
 EMOJI_REGEX = re.compile(r"[\U00010000-\U0010ffff]")
 
 TARGET_PATTERNS = [
-    "src/**/*.py",
-    "src/**/*.md",
-    "src/**/*.html",
-    "*.md",
+    "**/*.py",
+    "**/*.md",
+    "**/*.html",
 ]
+
+IGNORED_PARTS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
 
 def check_files(root_dir: str | Path | None = None) -> int:
-    repo_root = Path(root_dir) if root_dir else Path(__file__).resolve().parents[3]
+    repo_root = Path(root_dir).resolve() if root_dir else Path.cwd().resolve()
     files_to_check: set[Path] = set()
 
     for pattern in TARGET_PATTERNS:
         for match in repo_root.glob(pattern):
-            if match.is_file():
-                files_to_check.add(match)
+            if not match.is_file():
+                continue
+            rel_parts = match.relative_to(repo_root).parts
+            if any(part in IGNORED_PARTS for part in rel_parts):
+                continue
+            files_to_check.add(match)
 
     violations: list[Path] = []
     for filepath in sorted(files_to_check):
