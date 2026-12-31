@@ -106,6 +106,25 @@ class TestWalkDependencies(unittest.TestCase):
         self.assertEqual(by_id["src/a.js"]["lines"], 2)
         self.assertEqual(by_id["src/a.js"]["importedLines"], 3)
 
+    def test_abstraction_depth_span_and_io_mixing(self) -> None:
+        self._write("leaf.js", "export const x = 1;\n")
+        self._write("mid.js", "import { x } from './leaf';\nexport const y = x + 1;\n")
+        self._write(
+            "top.js",
+            "import fs from 'fs';\nimport { x } from './leaf';\nimport { y } from './mid';\nconsole.log(fs, x, y);\n",
+        )
+
+        analysis = analyze_dependencies(self.test_dir)
+        by_id = {n["id"]: n for n in analysis["nodes"]}
+        self.assertEqual(by_id["leaf.js"]["depth"], 0)
+        self.assertEqual(by_id["mid.js"]["depth"], 1)
+        self.assertEqual(by_id["top.js"]["depth"], 2)
+        self.assertEqual(by_id["top.js"]["abstractionSpan"], 1)
+        self.assertEqual(by_id["top.js"]["ioImports"], ["fs"])
+        self.assertTrue(by_id["top.js"]["mixesIoAndOrchestration"])
+        mixed_ids = [m["id"] for m in analysis["mixedAbstraction"]]
+        self.assertIn("top.js", mixed_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

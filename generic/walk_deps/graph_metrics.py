@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from walk_deps.abstraction_metrics import compute_abstraction_metrics
+
 
 def find_cycles(edges_map: Dict[str, Set[str]]) -> List[List[str]]:
     """Finds strongly connected components with >1 node via Tarjan's algorithm."""
@@ -76,6 +78,9 @@ def classify_layer(rel_path: str, root_name: str) -> Tuple[str, str]:
     if root_name.lower() == "common":
         sub = parts[0] if len(parts) > 1 else "root"
         return "repo-common", f"repo-common/{sub}"
+
+    if len(parts) > 2 and lower_parts[0] in ("src", "lib", "pkg", "app", "internal"):
+        return "other", f"{parts[0]}/{parts[1]}"
 
     cluster = parts[0] if len(parts) > 1 else "(root)"
     return "other", cluster
@@ -241,6 +246,8 @@ def finalize_analysis(
         layer_by_id[rel_path] = layer
         pkg_by_id[rel_path] = pkg
 
+    abstraction_by_id = compute_abstraction_metrics(known_rel_paths, edges_map, external_map)
+
     nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
     for rel_path in sorted(known_rel_paths):
@@ -260,6 +267,7 @@ def finalize_analysis(
         imported_lines = sum(m["lines"] for m in imported_modules)
         transitive_imported_lines = sum(lines_map.get(dep, 0) for dep in transitive_deps)
 
+        abs_info = abstraction_by_id.get(rel_path, {})
         nodes.append({
             "id": rel_path,
             "label": parts[-1],
@@ -274,6 +282,10 @@ def finalize_analysis(
             "fanOut": len(deps),
             "externalCount": len(external_map.get(rel_path, set())),
             "inCycle": rel_path in cycle_nodes,
+            "depth": abs_info.get("depth", 0),
+            "abstractionSpan": abs_info.get("abstractionSpan", 0),
+            "ioImports": abs_info.get("ioImports", []),
+            "mixesIoAndOrchestration": abs_info.get("mixesIoAndOrchestration", False),
         })
         for dep in deps:
             is_cycle_edge = rel_path in cycle_nodes and dep in cycle_nodes
@@ -289,6 +301,13 @@ def finalize_analysis(
     avg_fan_out = round(total_edges / total_nodes, 2) if total_nodes > 0 else 0.0
     most_reused = sorted(nodes, key=lambda n: (-n["fanIn"], n["id"]))[:5]
     highest_coupling = sorted(nodes, key=lambda n: (-n["fanOut"], -n["lines"], n["id"]))[:5]
+    mixed_candidates = [
+        n for n in nodes if n["mixesIoAndOrchestration"] or n["abstractionSpan"] >= 2
+    ]
+    mixed_abstraction = sorted(
+        mixed_candidates,
+        key=lambda n: (-int(n["mixesIoAndOrchestration"]), -n["abstractionSpan"], -n["depth"], n["id"]),
+    )[:5]
     sharing = build_sharing_graph(nodes, edges)
 
     result: Dict[str, Any] = {
@@ -302,6 +321,7 @@ def finalize_analysis(
         },
         "mostReused": [n for n in most_reused if n["fanIn"] > 0],
         "highestCoupling": [n for n in highest_coupling if n["fanOut"] > 0],
+        "mixedAbstraction": mixed_abstraction,
         "cycles": cycles,
         "nodes": nodes,
         "edges": edges,
